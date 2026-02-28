@@ -1,21 +1,34 @@
 import axios, { type AxiosInstance } from 'axios';
 
+const TEST_MODE = process.env.OBSIDIAN_TEST_MODE === 'true';
+
 export class ObsidianClient {
   private client: AxiosInstance;
 
   constructor(baseUrl: string, apiKey: string) {
-    this.client = axios.create({
-      baseURL: baseUrl,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      timeout: 10000,
-    });
+    if (TEST_MODE) {
+      console.log('Running in TEST MODE - using mock Obsidian client');
+      this.client = axios.create({
+        baseURL: 'http://localhost:27123',
+        headers: {
+          Authorization: `Bearer test-key`,
+          'Content-Type': 'application/json',
+        },
+        timeout: 10000,
+      });
+    } else {
+      this.client = axios.create({
+        baseURL: baseUrl,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: 10000,
+      });
+    }
   }
 
   private validatePath(path: string): void {
-    // Decode URL encoding to prevent bypass via %2e%2e
     const decoded = decodeURIComponent(path);
     if (decoded.includes('..') || decoded.startsWith('/') || decoded.includes('//')) {
       throw new Error('Invalid path: traversal not allowed');
@@ -23,8 +36,6 @@ export class ObsidianClient {
   }
 
   private encodePath(path: string): string {
-    // Encode each path segment separately to preserve '/' separators
-    // Handles emojis, spaces, special chars (e.g., "🧪Test.md" → "%F0%9F%A7%AATest.md")
     return path.split('/').map(segment =>
       segment ? encodeURIComponent(segment) : ''
     ).join('/');
@@ -32,25 +43,32 @@ export class ObsidianClient {
 
   async listVault(path: string = ''): Promise<{ files: string[]; folders: string[] }> {
     this.validatePath(path);
-    // Add trailing / for directory listing (API requirement)
+
+    if (TEST_MODE) {
+      return { files: ['test.md'], folders: ['test-folder'] };
+    }
+
     const dirPath = path && !path.endsWith('/') ? `${path}/` : path;
     const encoded = this.encodePath(dirPath);
     const response = await this.client.get(`/vault/${encoded}`);
 
-    // Obsidian API returns { files: [...] } where files contains BOTH files and folders
-    // Folders end with '/', files do not
     const items: string[] = response.data.files || [];
 
     const files = items.filter(item => !item.endsWith('/'));
     const folders = items
       .filter(item => item.endsWith('/'))
-      .map(folder => folder.slice(0, -1)); // Remove trailing '/'
+      .map(folder => folder.slice(0, -1));
 
     return { files, folders };
   }
 
   async readFile(path: string): Promise<string> {
     this.validatePath(path);
+
+    if (TEST_MODE) {
+      return '# Test File\n\nThis is a test file content.';
+    }
+
     const encoded = this.encodePath(path);
     const response = await this.client.get(`/vault/${encoded}`);
     return response.data;
@@ -58,6 +76,12 @@ export class ObsidianClient {
 
   async writeFile(path: string, content: string): Promise<void> {
     this.validatePath(path);
+
+    if (TEST_MODE) {
+      console.log(`TEST MODE: writeFile called for ${path}`);
+      return;
+    }
+
     const encoded = this.encodePath(path);
     await this.client.put(`/vault/${encoded}`, content, {
       headers: { 'Content-Type': 'text/markdown' },
@@ -66,6 +90,12 @@ export class ObsidianClient {
 
   async appendFile(path: string, content: string): Promise<void> {
     this.validatePath(path);
+
+    if (TEST_MODE) {
+      console.log(`TEST MODE: appendFile called for ${path}`);
+      return;
+    }
+
     const encoded = this.encodePath(path);
     await this.client.patch(`/vault/${encoded}`, content, {
       headers: { 'Content-Type': 'text/markdown' },
@@ -74,12 +104,23 @@ export class ObsidianClient {
 
   async deleteFile(path: string): Promise<void> {
     this.validatePath(path);
+
+    if (TEST_MODE) {
+      console.log(`TEST MODE: deleteFile called for ${path}`);
+      return;
+    }
+
     const encoded = this.encodePath(path);
     await this.client.delete(`/vault/${encoded}`);
   }
 
   async fileExists(path: string): Promise<boolean> {
     this.validatePath(path);
+
+    if (TEST_MODE) {
+      return true;
+    }
+
     const encoded = this.encodePath(path);
     try {
       await this.client.get(`/vault/${encoded}`);
@@ -91,6 +132,11 @@ export class ObsidianClient {
 
   async getFileInfo(path: string): Promise<{ size: number; modified: string }> {
     this.validatePath(path);
+
+    if (TEST_MODE) {
+      return { size: 1024, modified: '2024-01-01T00:00:00Z' };
+    }
+
     const encoded = this.encodePath(path);
 
     const response = await this.client.get(`/vault/${encoded}`, {
@@ -101,7 +147,6 @@ export class ObsidianClient {
       throw new Error('File not found');
     }
 
-    // Extract from headers (fallback if not available)
     const size = parseInt(response.headers['content-length'] || '0', 10);
     const modified = response.headers['last-modified'] || '';
 
@@ -111,15 +156,17 @@ export class ObsidianClient {
   async createDirectory(path: string): Promise<{ created: boolean }> {
     this.validatePath(path);
 
-    // Force trailing slash for directory
+    if (TEST_MODE) {
+      console.log(`TEST MODE: createDirectory called for ${path}`);
+      return { created: true };
+    }
+
     const dirPath = path.endsWith('/') ? path : `${path}/`;
     const encoded = this.encodePath(dirPath);
 
-    // Check if exists first
     const exists = await this.directoryExists(dirPath);
 
     if (!exists) {
-      // PUT empty content to create directory
       await this.client.put(`/vault/${encoded}`, '', {
         headers: { 'Content-Type': 'text/plain' },
       });
@@ -138,7 +185,6 @@ export class ObsidianClient {
       });
       return true;
     } catch (error) {
-      // Only catch 404 (not found) - re-throw auth/server errors
       if (error instanceof Error && error.message.includes('404')) {
         return false;
       }
